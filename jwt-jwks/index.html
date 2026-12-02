@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JWT Signing and JWKS</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;500&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical explainer for engineers, dense and exact
+   IDEA a route map: the token travels issuer → client → API, and the API walks to the JWKS to find its key
+   PICTURE the flow diagram with a moving token, then a live signing lab that uses real WebCrypto keys
+   COLOUR plum-black ground, white ink; rose = header and private key, lavender = payload, cyan = signature and public key
+   TYPE Inter Tight 300 display + Inter text, JetBrains Mono for tokens and JSON only
+   LAYOUT title across the top, diagram full width beneath with step text; lab in three columns (issuer | token | API), stacked on phone */
+:root{color-scheme:dark;--bg:#1a0f1f;--panel:#24162a;--line:#43304c;--ink:#fff;--mute:#cdbdd8;--rose:#ff8fa3;--lav:#c6b2ee;--cyan:#7fd6e0;--dusk:#8f7aa8;--bad:#ff6b6b;--ok:#8be0a4}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font:300 clamp(32px,4.6vw,52px)/1.05 "Inter Tight",Inter,sans-serif;letter-spacing:-.02em;margin:0 0 14px;text-wrap:balance;max-width:22ch}
+h2{font:500 clamp(24px,3vw,32px)/1.1 "Inter Tight",Inter,sans-serif;letter-spacing:-.02em;margin:0 0 10px;text-wrap:balance}
+h3{font-size:16px;font-weight:600;margin:0 0 8px}
+p{margin:0 0 12px;max-width:68ch}
+.lede{color:var(--mute);font-size:17px}
+.h{color:var(--rose)}.p{color:var(--lav)}.s{color:var(--cyan)}
+code,.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13.5px}
+code{overflow-wrap:anywhere}
+.scroll{overflow-x:auto}
+.diag{min-width:700px}
+.diag svg{display:block;width:100%;height:auto;color:var(--ink)}
+svg text{font-family:Inter,sans-serif}
+.box{fill:var(--panel);stroke:var(--line);stroke-width:1.5;transition:stroke .3s}
+.box.on{stroke:var(--rose);stroke-width:2.5}
+.edge{fill:none;stroke:var(--dusk);stroke-width:2;transition:stroke .3s}
+.edge.on{stroke:var(--rose);stroke-width:3}
+.edge.dash{stroke-dasharray:6 5}
+.elab{font-size:13px;fill:var(--mute)}
+.elab.on{fill:var(--ink);font-weight:600}
+.steps{display:grid;grid-template-columns:auto minmax(0,1fr);gap:20px;align-items:start;margin-top:18px}
+.pager{display:flex;gap:6px;flex-wrap:wrap}
+button{font:500 15px Inter,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 14px;cursor:pointer}
+button:hover{border-color:var(--dusk)}
+button:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+button.cur{background:var(--rose);color:#1a0f1f;border-color:var(--rose)}
+button.n{width:44px;padding:0}
+.stepText h3{font-size:18px}
+.stepText p{color:var(--mute)}
+.lab{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:18px;margin-top:18px}
+.col{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;display:flex;flex-direction:column;gap:12px}
+.col>small{color:var(--mute);font-size:13px}
+label{font-size:13px;color:var(--mute);display:block;margin-bottom:4px}
+textarea{width:100%;font:13.5px/1.5 "JetBrains Mono",monospace;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px;resize:vertical}
+textarea#hdr{color:var(--rose);min-height:96px}
+textarea#pl{color:var(--lav);min-height:190px}
+select{font:16px Inter,sans-serif;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 10px}
+.btns{display:flex;flex-wrap:wrap;gap:8px}
+.btns button{font-size:14px}
+.btns .go{background:var(--rose);color:#1a0f1f;border-color:var(--rose)}
+.tok{font:14px/1.6 "JetBrains Mono",monospace;word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px}
+.tok .dot{color:var(--ink);font-weight:700}
+pre{margin:0;font:13px/1.5 "JetBrains Mono",monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;overflow-x:auto}
+.msg{font-size:14px;min-height:1.5em;color:var(--mute)}
+.msg.err{color:var(--bad)}
+.key{border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--bg)}
+.key.match{border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan)}
+.key header{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap}
+.key header b{font:500 14px "JetBrains Mono",monospace;color:var(--cyan)}
+.key button{min-height:36px;font-size:13px;padding:0 10px}
+.key pre{border:0;padding:0;background:none;color:var(--mute)}
+.checks{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.checks li{display:grid;grid-template-columns:22px minmax(0,1fr);gap:8px;font-size:14px}
+.checks .i{font-weight:700;text-align:center}
+.checks .pass .i{color:var(--ok)}.checks .fail .i{color:var(--bad)}.checks .skip{color:var(--dusk)}
+.checks small{display:block;color:var(--mute);font-size:13px}
+.verdict{font:500 22px/1.2 "Inter Tight",sans-serif;padding:12px 14px;border-radius:8px}
+.verdict.ok{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.verdict.no{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}
+.ref{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:28px;margin-top:10px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:500}
+td:first-child{white-space:nowrap}
+ul.pit{margin:0;padding-left:18px;display:grid;gap:8px;color:var(--mute)}
+ul.pit b{color:var(--ink)}
+.rule{border-top:1px solid var(--line)}
+@media(max-width:600px){.steps{grid-template-columns:minmax(0,1fr)}table{font-size:13px}th,td{padding:6px 4px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+
+<section class="band">
+<div class="wrap">
+<h1>A JWT is trusted because its signature checks out against a key the API looked up by <span class="h">kid</span></h1>
+<p class="lede">The issuer signs <span class="h">header</span>.<span class="p">payload</span> with a private key and names that key in the header's <code>kid</code>. The API never shares a secret with the issuer: it fetches the issuer's public keys (a <span class="s">JWK Set</span>), picks the one whose <code>kid</code> matches, and checks the <span class="s">signature</span>.</p>
+
+<div class="scroll"><div class="diag">
+<svg id="flow" viewBox="0 0 1000 420" role="img" aria-label="Flow: the client signs in to the issuer, the issuer signs a JWT with its private key and returns it, the client sends it to the API, the API reads the kid from the header, fetches the issuer's JWKS, selects the matching public key and verifies the signature.">
+<defs>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#cdbdd8"/></marker>
+</defs>
+<rect id="b-iss" class="box" x="30" y="30" width="260" height="170" rx="12"/>
+<text x="50" y="62" font-size="17" font-weight="600" fill="currentColor">Auth server (issuer)</text>
+<text x="50" y="84" font-size="13" fill="var(--mute)">iss: https://auth.example.com</text>
+<g id="privkey" transform="translate(50 108)">
+<rect width="220" height="70" rx="8" fill="var(--bg)" stroke="var(--rose)" stroke-width="1.5"/>
+<circle cx="26" cy="35" r="11" fill="none" stroke="var(--rose)" stroke-width="3"/>
+<path d="M37 35h30M57 35v9M64 35v7" stroke="var(--rose)" stroke-width="3" fill="none"/>
+<text x="80" y="30" font-size="14" font-weight="600" fill="var(--rose)">Private key</text>
+<text x="80" y="50" font-size="13" fill="var(--mute)" id="d-kid1">kid k1 · never leaves</text>
+</g>
+
+<rect id="b-cli" class="box" x="370" y="30" width="260" height="170" rx="12"/>
+<text x="390" y="62" font-size="17" font-weight="600" fill="currentColor">Client app</text>
+<text x="390" y="84" font-size="13" fill="var(--mute)">holds the JWT, can read it,</text>
+<text x="390" y="102" font-size="13" fill="var(--mute)">cannot forge one</text>
+
+<rect id="b-api" class="box" x="710" y="30" width="260" height="170" rx="12"/>
+<text x="730" y="62" font-size="17" font-weight="600" fill="currentColor">API (resource server)</text>
+<text x="730" y="84" font-size="13" fill="var(--mute)">aud: orders-api</text>
+<text id="apiNote" x="730" y="182" font-size="14" font-weight="600" fill="var(--ok)"></text>
+
+<rect id="b-jwks" class="box" x="30" y="268" width="260" height="130" rx="12"/>
+<text x="50" y="298" font-size="15" font-weight="600" fill="var(--cyan)">JWKS endpoint</text>
+<text x="50" y="318" font-size="13" fill="var(--mute)">/.well-known/jwks.json</text>
+<g transform="translate(50 334)">
+<rect width="100" height="44" rx="6" fill="var(--bg)" stroke="var(--cyan)"/>
+<text x="50" y="27" font-size="13" text-anchor="middle" fill="var(--cyan)">public k1</text>
+<rect x="120" width="100" height="44" rx="6" fill="var(--bg)" stroke="var(--line)"/>
+<text x="170" y="27" font-size="13" text-anchor="middle" fill="var(--mute)">public k2</text>
+</g>
+
+<path id="e1" class="edge" d="M370 80H292" marker-end="url(#ar)"/>
+<text id="l1" class="elab" x="331" y="70" text-anchor="middle">1 sign in</text>
+<path id="e3" class="edge" d="M290 160H368" marker-end="url(#ar)"/>
+<text id="l3" class="elab" x="331" y="182" text-anchor="middle">3 JWT</text>
+<path id="e4" class="edge" d="M630 115H708" marker-end="url(#ar)"/>
+<text id="l4" class="elab" x="670" y="105" text-anchor="middle">4 Bearer</text>
+<path id="e6" class="edge" d="M800 200V310H292" marker-end="url(#ar)"/>
+<text id="l6" class="elab" x="545" y="300" text-anchor="middle">6 GET jwks.json (cached)</text>
+<path id="e7" class="edge dash" d="M290 370H880V202" marker-end="url(#ar)"/>
+<text id="l7" class="elab" x="585" y="392" text-anchor="middle">7 public key whose kid matches</text>
+<path id="e0" class="edge dash" d="M160 266V202"/>
+<text x="172" y="240" font-size="12" fill="var(--mute)">publishes</text>
+
+<g id="mover" opacity="0"></g>
+</svg>
+</div></div>
+
+<div class="steps">
+<div class="pager" id="pager"></div>
+<div class="stepText" id="stepText" aria-live="polite"></div>
+</div>
+</div>
+</section>
+
+<section class="band rule">
+<div class="wrap">
+<h2>Signing lab: real keys, real signatures</h2>
+<p class="lede">These keys are generated in your browser with WebCrypto. Edit the claims and sign, then try to break it: tamper with the payload, send an unknown <code>kid</code>, rotate or retire keys, or attempt <code>alg: none</code>.</p>
+<div class="lab">
+<div class="col">
+<h3>Issuer builds the token</h3>
+<div><label for="hdr">Header (JOSE)</label><textarea id="hdr" spellcheck="false"></textarea></div>
+<div><label for="pl">Payload (claims)</label><textarea id="pl" spellcheck="false"></textarea></div>
+<div class="btns"><button class="go" id="bSign">Sign with private key</button><button id="bReset">Reset</button></div>
+<div><label for="algSel">Algorithm for new keys</label>
+<select id="algSel"><option value="RS256">RS256 (RSA 2048, SHA-256)</option><option value="ES256">ES256 (P-256, SHA-256)</option></select></div>
+<div class="msg" id="signMsg"></div>
+</div>
+
+<div class="col">
+<h3>The token on the wire</h3>
+<div class="tok" id="tok"></div>
+<div class="btns"><button id="bCopy">Copy token</button></div>
+<small>Each part is base64url. The <span class="s">signature</span> covers the exact bytes of <span class="h">header</span><b>.</b><span class="p">payload</span>, so changing one character anywhere breaks it.</small>
+<h3>Try to break it</h3>
+<div class="btns">
+<button id="bTamper">Tamper: role → admin</button>
+<button id="bKid">Unknown kid</button>
+<button id="bNone">alg: none</button>
+<button id="bExp">Expired</button>
+<button id="bRotate">Rotate key</button>
+</div>
+<div><label>What anyone can decode (no key needed)</label><pre id="dec"></pre></div>
+</div>
+
+<div class="col">
+<h3>API verifies</h3>
+<div class="verdict" id="verdict">…</div>
+<ul class="checks" id="checks"></ul>
+<h3>JWK Set the API fetched</h3>
+<small>Only public halves are published. The API picks the key whose <code>kid</code> matches the token's header.</small>
+<div id="jwks" style="display:grid;gap:8px"></div>
+<details><summary style="cursor:pointer;color:var(--mute);font-size:14px">Raw jwks.json</summary><pre id="rawJwks" style="margin-top:8px"></pre></details>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band rule">
+<div class="wrap">
+<h2>The fields that matter</h2>
+<div class="ref">
+<div>
+<h3 class="h">JWT header</h3>
+<div class="scroll"><table>
+<thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>alg</code></td><td>Signing algorithm, e.g. RS256, ES256, HS256. The verifier must allow-list it, never obey it.</td></tr>
+<tr><td><code>kid</code></td><td>Key ID: which key in the issuer's JWKS made this signature. Lets keys rotate without breaking tokens.</td></tr>
+<tr><td><code>typ</code></td><td>Media type, usually <code>JWT</code> or <code>at+jwt</code> for access tokens.</td></tr>
+<tr><td><code>jku</code>, <code>x5u</code></td><td>URLs to fetch keys from. Ignore them unless pinned to the issuer: an attacker can point them at their own keys.</td></tr>
+</tbody></table></div>
+<h3 class="p" style="margin-top:22px">Registered claims</h3>
+<div class="scroll"><table>
+<tbody>
+<tr><td><code>iss</code></td><td>Who issued it. Also tells you where its JWKS lives (via OIDC discovery).</td></tr>
+<tr><td><code>aud</code></td><td>Who it is for. An API rejects tokens minted for another audience.</td></tr>
+<tr><td><code>exp</code>, <code>nbf</code>, <code>iat</code></td><td>Expiry, not-before, issued-at, in Unix seconds. Allow a small clock skew (30–60 s).</td></tr>
+<tr><td><code>sub</code></td><td>The subject: user or service the token speaks for.</td></tr>
+</tbody></table></div>
+</div>
+<div>
+<h3 class="s">JWK (one public key)</h3>
+<div class="scroll"><table>
+<thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>kty</code></td><td>Key type: <code>RSA</code>, <code>EC</code> or <code>OKP</code> (Ed25519).</td></tr>
+<tr><td><code>kid</code></td><td>Matches the JWT header's <code>kid</code>.</td></tr>
+<tr><td><code>use</code></td><td><code>sig</code> for signing keys, <code>enc</code> for encryption.</td></tr>
+<tr><td><code>alg</code></td><td>The one algorithm this key may be used with.</td></tr>
+<tr><td><code>n</code>, <code>e</code></td><td>RSA modulus and exponent, base64url.</td></tr>
+<tr><td><code>crv</code>, <code>x</code>, <code>y</code></td><td>EC curve and public point coordinates.</td></tr>
+</tbody></table></div>
+<p style="margin-top:14px;color:var(--mute)">A <b style="color:var(--ink)">JWK Set</b> is just <code>{"keys": [ … ]}</code>: several JWKs served at one URL so an issuer can publish the next key before it starts signing with it.</p>
+</div>
+<div>
+<h3>Rules for the verifier</h3>
+<ul class="pit">
+<li><b>Pin the algorithm.</b> Accept only the algs you expect. Reject <code>none</code>, and never verify an RS256 key's token as HS256 using the public key as an HMAC secret.</li>
+<li><b>Look keys up by kid, from a pinned URL.</b> Derive the JWKS URL from configuration or <code>iss</code> discovery, not from the token.</li>
+<li><b>Cache the JWKS.</b> Respect Cache-Control; on an unknown <code>kid</code>, refetch once (rate-limited) before failing, so fresh rotations work.</li>
+<li><b>Signature first, claims second.</b> Until the signature verifies, the payload is just text from a stranger.</li>
+<li><b>Then check iss, aud, exp, nbf.</b> A valid signature on someone else's or an old token is still a reject.</li>
+<li><b>Rotate with overlap.</b> Publish the new key, wait past cache lifetimes, start signing with it, and retire the old key only after its last token has expired.</li>
+<li><b>Signed is not encrypted.</b> Anyone holding a JWS can read its claims. Keep secrets out of the payload.</li>
+</ul>
+</div>
+</div>
+</div>
+</section>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ---------- Flow diagram stepper ---------- */
+const P={iss:[160,120],cli:[500,120],api:[840,120],jwks:[160,340]};
+const steps=[
+{t:'Client signs in',d:'The client authenticates with the issuer (password + MFA, client credentials, an auth code exchange). Nothing JWT-specific yet.',e:['1'],b:[]},
+{t:'Issuer builds and signs the token',d:'It writes a header {alg, typ, kid} and a payload of claims, base64url-encodes each, and signs the string header.payload with its private key. The kid names which key it used.',e:[],b:['iss'],tok:[P.iss,P.iss],pk:1},
+{t:'JWT goes back to the client',d:'Three base64url parts joined by dots. The client can decode and read the claims, but without the private key it cannot change them and produce a matching signature.',e:['3'],b:[],tok:[P.iss,[331,160],P.cli]},
+{t:'Client calls the API',d:'Sent as Authorization: Bearer <jwt>. The API has never talked to the issuer about this token; it will verify it entirely on its own.',e:['4'],b:[],tok:[P.cli,[670,115],P.api]},
+{t:'API reads the header',d:'Decoding the header needs no key. It checks alg against its allow-list (e.g. only RS256) and pulls out kid. Claims are not trusted yet.',e:[],b:['api'],tok:[P.api,P.api]},
+{t:'API fetches the JWK Set',d:'From a URL it already trusts (config, or iss + /.well-known/openid-configuration → jwks_uri). Normally served from cache; refetched when an unknown kid shows up.',e:['6'],b:['jwks'],key:[[800,200],[800,310],[292,310]]},
+{t:'Pick the public key whose kid matches',d:'The JWKS may hold several keys during rotation. The API selects the one with the same kid (and checks its kty/alg fit), then imports it.',e:['7'],b:['jwks'],key:[[290,370],[880,370],[880,202]]},
+{t:'Verify signature, then claims',d:'Verify(public key, header.payload, signature). Only if that passes does it check iss, aud, exp and nbf, and then let the request through.',e:[],b:['api'],tok:[P.api,P.api],ok:1}
+];
+const mover=$('mover');
+const chip='<g transform="translate(-36 -14)"><rect width="72" height="28" rx="6" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.5"/><rect x="8" y="9" width="16" height="10" rx="2" fill="var(--rose)"/><rect x="28" y="9" width="16" height="10" rx="2" fill="var(--lav)"/><rect x="48" y="9" width="16" height="10" rx="2" fill="var(--cyan)"/></g>';
+const keyChip='<g transform="translate(-22 -12)"><circle cx="9" cy="12" r="7" fill="none" stroke="var(--cyan)" stroke-width="3"/><path d="M16 12h26M34 12v7M40 12v5" stroke="var(--cyan)" stroke-width="3" fill="none"/></g>';
+let cur=0,anim=0;
+function along(pts,html){
+  mover.innerHTML=html;mover.setAttribute('opacity','1');
+  const segs=[];let tot=0;
+  for(let i=1;i<pts.length;i++){const l=Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]);segs.push(l);tot+=l}
+  const at=f=>{let d=f*tot;for(let i=0;i<segs.length;i++){if(d<=segs[i]||i===segs.length-1){const r=segs[i]?Math.min(d/segs[i],1):1,a=pts[i],b=pts[i+1];return[a[0]+(b[0]-a[0])*r,a[1]+(b[1]-a[1])*r]}d-=segs[i]}return pts[0]};
+  cancelAnimationFrame(anim);
+  if(reduce||tot===0){const p=pts[pts.length-1];mover.setAttribute('transform',`translate(${p[0]} ${p[1]})`);return}
+  const t0=performance.now(),dur=1000;
+  const tick=now=>{const f=Math.min((now-t0)/dur,1),e=f<.5?2*f*f:1-((-2*f+2)**2)/2,p=at(e);mover.setAttribute('transform',`translate(${p[0]} ${p[1]})`);if(f<1)anim=requestAnimationFrame(tick)};
+  anim=requestAnimationFrame(tick);
+}
+function show(i){
+  cur=i;const s=steps[i];
+  for(const n of ['1','3','4','6','7']){$('e'+n).classList.toggle('on',s.e.includes(n));$('l'+n).classList.toggle('on',s.e.includes(n))}
+  for(const n of ['iss','cli','api','jwks'])$('b-'+n).classList.toggle('on',s.b.includes(n));
+  $('privkey').querySelector('rect').setAttribute('stroke-width',s.pk?'3':'1.5');
+  $('apiNote').textContent=s.ok?'✓ 200 OK, claims trusted':'';
+  if(s.tok)along(s.tok,chip);else if(s.key)along(s.key,keyChip);else{mover.setAttribute('opacity','0')}
+  $('stepText').innerHTML=`<h3>${i+1}. ${s.t}</h3><p>${esc(s.d)}</p>`;
+  [...$('pager').children].forEach((b,j)=>{b.classList.toggle('cur',j===i);b.setAttribute('aria-current',j===i?'step':'false')});
+}
+$('pager').innerHTML=steps.map((s,i)=>`<button class="n" data-i="${i}" aria-label="Step ${i+1}: ${esc(s.t)}">${i+1}</button>`).join('')+'<button id="next">Next →</button>';
+$('pager').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.id==='next')show((cur+1)%steps.length);else show(+b.dataset.i)});
+document.addEventListener('keydown',e=>{if(e.target.closest('textarea,select,input'))return;if(e.key==='ArrowRight')show((cur+1)%steps.length);if(e.key==='ArrowLeft')show((cur+steps.length-1)%steps.length)});
+show(0);
+
+/* ---------- Signing lab ---------- */
+const ISS='https://auth.example.com',AUD='orders-api',ALLOWED=['RS256','ES256'];
+const te=new TextEncoder(),td=new TextDecoder();
+const b64u=bytes=>{let s='';const a=new Uint8Array(bytes);for(let i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')};
+const ub64u=str=>{const s=str.replace(/-/g,'+').replace(/_/g,'/');const bin=atob(s+'==='.slice((s.length+3)%4));return Uint8Array.from(bin,c=>c.charCodeAt(0))};
+const encJ=o=>b64u(te.encode(JSON.stringify(o)));
+const params={RS256:{gen:{name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},imp:{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},sig:{name:'RSASSA-PKCS1-v1_5'}},
+ES256:{gen:{name:'ECDSA',namedCurve:'P-256'},imp:{name:'ECDSA',namedCurve:'P-256'},sig:{name:'ECDSA',hash:'SHA-256'}}};
+let keys=[],kidN=0,token='';
+const now=()=>Math.floor(Date.now()/1000);
+
+async function newKey(alg){
+  const kp=await crypto.subtle.generateKey(params[alg].gen,true,['sign','verify']);
+  const j=await crypto.subtle.exportKey('jwk',kp.publicKey);
+  const kid='k'+(++kidN);
+  const pub=alg==='RS256'?{kty:'RSA',kid,use:'sig',alg,n:j.n,e:j.e}:{kty:'EC',kid,use:'sig',alg,crv:j.crv,x:j.x,y:j.y};
+  const k={kid,alg,priv:kp.privateKey,pub};keys.push(k);return k;
+}
+function defaults(kid,alg){
+  const t=now();
+  $('hdr').value=JSON.stringify({alg,typ:'JWT',kid},null,2);
+  $('pl').value=JSON.stringify({iss:ISS,sub:'user_8421',aud:AUD,role:'viewer',iat:t,exp:t+3600},null,2);
+}
+function msg(t,err){$('signMsg').textContent=t;$('signMsg').className='msg'+(err?' err':'')}
+async function sign(){
+  let h,p;
+  try{h=JSON.parse($('hdr').value)}catch(e){return msg('Header is not valid JSON.',1)}
+  try{p=JSON.parse($('pl').value)}catch(e){return msg('Payload is not valid JSON.',1)}
+  const k=keys.find(k=>k.kid===h.kid);
+  if(!k)return msg(`The issuer has no private key with kid "${h.kid}". Use one of: ${keys.map(k=>k.kid).join(', ')||'none (rotate to make one)'}.`,1);
+  if(h.alg!==k.alg)return msg(`Key ${k.kid} is an ${k.alg} key; set header alg to ${k.alg}.`,1);
+  const input=encJ(h)+'.'+encJ(p);
+  const sig=await crypto.subtle.sign(params[k.alg].sig,k.priv,te.encode(input));
+  token=input+'.'+b64u(sig);
+  msg(`Signed with private key ${k.kid} (${k.alg}).`);
+  await render();
+}
+function parts(){const s=token.split('.');let h=null,p=null;try{h=JSON.parse(td.decode(ub64u(s[0])))}catch(e){}try{p=JSON.parse(td.decode(ub64u(s[1])))}catch(e){}return{s,h,p}}
+async function verify(){
+  const out=[],{s,h,p}=parts();
+  const add=(st,t,d)=>out.push({st,t,d:d||''});
+  if(s.length!==3||!h){add('fail','Three parts, header is JSON','Malformed token.');return out}
+  add('pass','Three parts, header decodes',`alg ${h.alg}, kid ${h.kid??'(missing)'}`);
+  if(!ALLOWED.includes(h.alg)){add('fail','alg is on the allow-list',`"${h.alg}" is not in [${ALLOWED.join(', ')}]. Rejected before any key is touched.`);rest(add,true);return out}
+  add('pass','alg is on the allow-list',`${h.alg} ∈ [${ALLOWED.join(', ')}]`);
+  const jwk=keys.map(k=>k.pub).find(j=>j.kid===h.kid);
+  if(!jwk){add('fail','JWKS has a key with this kid',`No key "${h.kid}" in the JWK Set (refetched once, still missing).`);rest(add,true);return out}
+  add('pass','JWKS has a key with this kid',`Selected ${jwk.kid} (${jwk.kty})`);
+  if(jwk.alg!==h.alg){add('fail','Key alg matches header alg',`Key ${jwk.kid} is ${jwk.alg}, token says ${h.alg}.`);rest(add,true);return out}
+  add('pass','Key alg matches header alg',jwk.alg);
+  let ok=false;
+  try{const key=await crypto.subtle.importKey('jwk',jwk,params[jwk.alg].imp,false,['verify']);ok=await crypto.subtle.verify(params[jwk.alg].sig,key,ub64u(s[2]),te.encode(s[0]+'.'+s[1]))}catch(e){ok=false}
+  if(!ok){add('fail','Signature verifies with public key','The bytes of header.payload do not match this signature. Something was changed, or a different key signed it.');rest(add,true);return out}
+  add('pass','Signature verifies with public key',`Public key ${jwk.kid} confirms header.payload is untouched.`);
+  rest(add,false,p);return out;
+}
+function rest(add,skip,p){
+  const c=[['exp is in the future',p=>typeof p.exp==='number'&&p.exp>now()-30,p=>p&&typeof p.exp==='number'?(p.exp>now()?`expires in ${Math.round((p.exp-now())/60)} min`:`expired ${Math.round((now()-p.exp)/60)} min ago`):'missing exp'],
+    ['iss is the trusted issuer',p=>p.iss===ISS,p=>`iss = ${p?.iss??'(missing)'}`],
+    ['aud includes this API',p=>p.aud===AUD||(Array.isArray(p.aud)&&p.aud.includes(AUD)),p=>`aud = ${JSON.stringify(p?.aud??null)}`]];
+  for(const [t,f,d] of c){if(skip||!p)add('skip',t,'Not checked: claims are untrusted until the signature passes.');else add(f(p)?'pass':'fail',t,d(p))}
+}
+async function render(){
+  const {s,h,p}=parts();
+  $('tok').innerHTML=`<span class="h">${esc(s[0]||'')}</span><span class="dot">.</span><span class="p">${esc(s[1]||'')}</span><span class="dot">.</span><span class="s">${esc(s[2]||'')}</span>`;
+  $('dec').innerHTML=`<span class="h">${esc(JSON.stringify(h,null,2))}</span>\n<span class="p">${esc(JSON.stringify(p,null,2))}</span>`;
+  const res=await verify();
+  const icon={pass:'✓',fail:'✕',skip:'–'};
+  $('checks').innerHTML=res.map(r=>`<li class="${r.st}"><span class="i">${icon[r.st]}</span><span>${esc(r.t)}<small>${esc(r.d)}</small></span></li>`).join('');
+  const good=res.every(r=>r.st==='pass');
+  const first=res.find(r=>r.st==='fail');
+  $('verdict').className='verdict '+(good?'ok':'no');
+  $('verdict').textContent=good?'200 OK: token accepted':'401: '+(first?first.t.toLowerCase()+' failed':'rejected');
+  $('jwks').innerHTML=keys.length?keys.map(k=>{const j=k.pub,short={...j};for(const f of ['n','x','y'])if(short[f])short[f]=short[f].slice(0,22)+'…';
+    return `<div class="key${h&&h.kid===k.kid?' match':''}"><header><b>${esc(k.kid)}${h&&h.kid===k.kid?' ← matches token kid':''}</b><button data-rm="${esc(k.kid)}">Retire</button></header><pre>${esc(JSON.stringify(short,null,1))}</pre></div>`}).join(''):'<small style="color:var(--mute)">Empty JWK Set. Every token now fails. Rotate to publish a key.</small>';
+  $('rawJwks').textContent=JSON.stringify({keys:keys.map(k=>k.pub)},null,2);
+}
+function forge(mut){const {s,h,p}=parts();if(!h||!p)return;mut(h,p,s);token=s.join('.');render()}
+$('bSign').addEventListener('click',sign);
+$('bTamper').addEventListener('click',()=>forge((h,p,s)=>{p.role='admin';s[1]=encJ(p)}));
+$('bKid').addEventListener('click',()=>forge((h,p,s)=>{h.kid='attacker-key';s[0]=encJ(h)}));
+$('bNone').addEventListener('click',()=>forge((h,p,s)=>{h.alg='none';delete h.kid;p.role='admin';s[0]=encJ(h);s[1]=encJ(p);s[2]=''}));
+$('bExp').addEventListener('click',()=>{const t=now();try{const p=JSON.parse($('pl').value);p.iat=t-7200;p.exp=t-3600;$('pl').value=JSON.stringify(p,null,2)}catch(e){}sign()});
+$('bRotate').addEventListener('click',async()=>{const alg=$('algSel').value;msg('Generating key…');const k=await newKey(alg);try{const h=JSON.parse($('hdr').value);h.kid=k.kid;h.alg=alg;$('hdr').value=JSON.stringify(h,null,2)}catch(e){$('hdr').value=JSON.stringify({alg,typ:'JWT',kid:k.kid},null,2)}await sign();msg(`Published ${k.kid} to the JWKS and signed with it. Older tokens still verify until you retire their key.`)});
+$('jwks').addEventListener('click',e=>{const b=e.target.closest('[data-rm]');if(!b)return;keys=keys.filter(k=>k.kid!==b.dataset.rm);msg(`Retired ${b.dataset.rm}: removed from the JWKS and the issuer.`);render()});
+$('bCopy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(token);$('bCopy').textContent='Copied'}catch(e){$('bCopy').textContent='Copy blocked'}setTimeout(()=>$('bCopy').textContent='Copy token',1500)});
+async function reset(){keys=[];kidN=0;const alg=$('algSel').value;msg('Generating keys…');const k1=await newKey(alg);await newKey(alg);defaults(k1.kid,alg);await sign()}
+$('bReset').addEventListener('click',reset);
+if(window.crypto&&crypto.subtle){reset().catch(e=>msg('WebCrypto failed: '+e.message,1))}else{msg('WebCrypto is not available in this browser, so the lab cannot sign tokens.',1)}
+}
+</script>
+</body>
+</html>
